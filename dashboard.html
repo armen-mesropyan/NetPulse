@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NetPulse · Live monitor</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6fa;color:#172641;font:15px system-ui,sans-serif}
+main,header div{width:min(1080px,92%);margin:auto}
+header{background:#122340;color:white}
+header div,section,.row{display:flex;align-items:center;justify-content:space-between}
+header div{height:70px;font-size:21px;font-weight:700}
+header svg{width:38px;vertical-align:middle;margin-right:8px}
+#live{color:#66efd1;font:14px monospace}
+h1{margin:36px 0 6px;letter-spacing:-1px}
+p,small,th,time{color:#61708a}
+p{margin:0 0 24px}
+section{gap:14px;display:grid;grid-template-columns:repeat(3,1fr)}
+article,aside{background:white;border:1px solid #dbe3ed;border-radius:14px;overflow:auto}
+article{padding:19px 24px;font-weight:600}
+strong{display:block;font-size:32px;color:#172641}
+.Online{color:#00795f;--bg:#e0f7ef}
+.Warning{color:#985203;--bg:#fff0d6}
+.Offline{color:#ba384d;--bg:#ffe7eb}
+aside{margin:20px 0 28px}
+h2{font-size:18px;margin:0;padding:20px 24px}
+table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}
+td,th,.row{padding:15px 16px;border-top:1px solid #e8edf3;font-variant-numeric:tabular-nums}
+th{font-size:12px;background:#f8fafc}
+small{display:block;margin-top:3px}
+span{display:inline-block;border-radius:20px;padding:5px 11px;background:var(--bg);font-weight:600;font-size:13px}
+td svg{width:128px;height:32px;vertical-align:middle}
+.row{justify-content:flex-start;gap:18px;font-size:14px}
+.row span{margin-left:auto}
+@media(max-width:600px){article{padding:12px;font-size:13px}section{gap:6px}td,th{padding:12px}}
+a{float:right;color:#006957;font-size:14px;text-decoration:none}
+a:hover{text-decoration:underline}
+</style>
+<header><div><b><svg viewBox="0 0 40 32"><path d="M0 17H10L16 4L23 28L30 17H40" stroke="#66efd1" stroke-width="3" fill="none"/></svg>NetPulse</b><label id="live">Connecting…</label></div></header>
+<main>
+<h1>Network overview</h1>
+<p id="rules">Waiting for the collector…</p>
+<section id="counts"></section>
+<aside><h2>Agents</h2>
+<table><thead><tr><th>Agent</th><th>Status</th><th>CPU</th><th>RAM</th><th title="Time from sending a report to receiving OK">TCP round trip</th><th>CPU · last 30 samples</th><th>Last report</th></tr></thead>
+<tbody id="agents"></tbody></table></aside>
+<aside><h2>Recent changes<a href="/events.csv" download>Export CSV ↓</a></h2><div id="events"></div></aside>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const badge = status => `<span class="${status}">● &nbsp;${status}</span>`;
+function chart(node){
+  const points = node.history.map((v,i)=>[128-(node.history.length-1-i)*4.3,31-v*.3]);
+  return `<svg viewBox="0 0 130 32" class="${node.status}"><polyline points="${points.join(' ')}" stroke="currentColor" fill="none" stroke-width="2"/></svg>`;
+}
+async function refresh(){
+  try {
+    const response = await fetch('/api/status',{signal:AbortSignal.timeout(3000)});
+    const {nodes,events,timeout,warning} = await response.json();
+    el('live').textContent = '● Live · '+new Date().toLocaleTimeString();
+    el('rules').textContent = `Warning at ${warning}% CPU or RAM · Offline after ${timeout}s without a report`;
+    el('counts').innerHTML = ['Online','Warning','Offline'].map(s=>
+      `<article class="${s}">● &nbsp;${s}<strong>${nodes.filter(n=>n.status===s).length}</strong></article>`).join('');
+    // Agent names are restricted to letters, digits, underscores and hyphens.
+    el('agents').innerHTML = nodes.map(n=>{
+      const percent = v => n.status==='Offline'?'—':v+'%';
+      return `<tr><td><b>${n.name}</b><small>${n.real?'Host metrics':'Simulated'}</small></td>
+      <td>${badge(n.status)}</td><td>${percent(n.cpu)}</td><td>${percent(n.ram)}</td>
+      <td>${n.status==="Offline" || n.rtt_ms==null?"—":n.rtt_ms.toFixed(3)+" ms"}</td><td>${chart(n)}</td><td>${n.age}s ago</td></tr>`;
+    }).join('') || '<tr><td colspan="7">Waiting for an agent to connect…</td></tr>';
+    el('events').innerHTML = events.slice(0,8).map(e=>
+      `<div class="row"><time>${e.time.slice(-8)}</time><b>${e.name}</b>${badge(e.status)}</div>`).join('');
+  } catch {
+    el('live').textContent = 'Disconnected · stale data';
+  }
+  setTimeout(refresh,1000);
+}
+refresh();
+</script>
+</html>
