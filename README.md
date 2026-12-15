@@ -1,92 +1,98 @@
 # NetPulse
 
-A small network programming project for watching several TCP clients from one browser. Each client reports CPU and memory usage. The collector acknowledges each message and flags missing reports.
+NetPulse is a local network monitor built with Python sockets. It shows how multiple clients share a server, how long each report takes to acknowledge, and how the server detects a client that stops responding.
 
-## Quick start
+## Run the demo
 
-Use Python 3.10+ and a modern browser. Open a terminal in the folder containing server.py. On Windows, use `py` in place of `python3` if needed.
+Use Python 3.10 or later and a modern browser. The demo uses only the Python standard library.
 
 ```sh
+git clone https://github.com/armen-mesropyan/NetPulse.git
+cd NetPulse
 python3 server.py --demo
 ```
 
-Open [the dashboard](http://127.0.0.1:8080) and watch for 30 seconds. No packages, accounts or internet connection are needed for this demo. Stop with Ctrl+C. If a port is busy, close the previous instance or the application using 8080 or 9100.
+Open [the dashboard](http://127.0.0.1:8080). If you already have the project, run just the last command from the project folder. On Windows, you can substitute `py` for `python3`. Press Ctrl+C to stop the server.
 
-Three client threads open separate TCP connections. Their readings are simulated. The same scenario repeats every 30 seconds.
+Three agents open separate TCP connections on your computer. CPU and RAM readings are simulated. The connections and response times are real.
 
-| Approximate time | What to watch |
+| Agent | What to watch during the 30-second cycle |
 | --- | --- |
-| 0 s | Three agents appear. Each has its own CPU history. |
-| 4 s | db-02 crosses the 85% warning threshold. |
-| 10 s | worker-03 stops reporting. Its last report gets older. |
-| 14 s | db-02 recovers. |
-| 15–17 s | worker-03 is marked offline after six seconds of silence. |
-| 23–24 s | worker-03 reconnects. Its status returns to online. |
+| `api-01` | Keeps reporting throughout the cycle. |
+| `db-02` | Reports high CPU from about 4 to 14 seconds. Its status changes to Warning while reports continue arriving. |
+| `worker-03` | Pauses at about 10 seconds. Watch the last report age increase until the agent goes Offline. It reconnects around 23 seconds. |
 
-## Separate processes and real readings
+## Read the dashboard
 
-Stop the demo. Run each line in a separate terminal in the project folder.
+- **Online** means a report arrived within the last six seconds and both CPU and RAM are below 85%.
+- **Warning** means CPU or RAM reached 85% while the agent is still reporting.
+- **Offline** means six seconds have passed without a valid report. The server cannot tell whether the process stopped or the connection failed.
+- **TCP round trip** measures the time from sending a report to receiving the server's acknowledgment, including server processing. The agent sends this measurement with its next report. A dash appears before the first result or while the agent is offline.
+
+The CPU chart holds 30 samples per agent. **Recent changes** shows the latest eight status changes. [Export CSV](http://127.0.0.1:8080/events.csv) downloads up to 40 events, newest first. Export before stopping the server because history is stored in memory.
+
+## Run agents independently
+
+Stop the demo and run each command in a separate terminal from the project directory.
+
+| Terminal | Command |
+| --- | --- |
+| Server | `python3 server.py` |
+| First agent | `python3 agent.py alpha` |
+| Second agent | `python3 agent.py beta` |
+
+Stop `alpha` with Ctrl+C and watch `beta` continue reporting. After six seconds, restart `alpha` with the same command to see it recover. Give each concurrent agent a unique name.
+
+### Monitor your computer
+
+With the server running, use a separate terminal to install the optional dependency and start a real agent.
 
 ```sh
-python3 server.py
-python3 agent.py alpha
-python3 agent.py beta
-```
-
-Stop alpha with Ctrl+C. After six seconds, check that beta continues updating. Restart alpha using the same name to show recovery. Use distinct names for concurrent clients because the collector identifies a node by name.
-
-For actual system-wide CPU and RAM readings, run these commands in an additional terminal, preferably in a virtual environment.
-
-```sh
-python3 -m pip install -r requirements.txt
+python3 -m pip install "psutil>=5.9"
 python3 agent.py laptop --real
 ```
 
-Multiple real agents on one computer measure the same machine. The dashboard labels each data source. To inspect the raw JSON, open [the status endpoint](http://127.0.0.1:8080/api/status).
+The agent reads system-wide CPU and RAM usage. Multiple real agents on the same computer measure the same host.
 
-## Design
+## How communication works
 
 ```mermaid
 sequenceDiagram
     participant A as Agent
-    participant S as Collector
+    participant S as Server
     participant B as Browser
-    A->>S: Connect to TCP port 9100
+    A->>S: Open TCP connection on port 9100
     loop About once per second
-        A->>S: One JSON line
-        S->>S: Validate and update shared state
-        S-->>A: OK followed by newline
+        A->>S: Send one JSON line
+        S->>S: Validate and update agent state
+        S-->>A: Acknowledge with OK
+        A->>A: Save elapsed time for next report
     end
     B->>S: GET /api/status on port 8080
-    S->>S: Check last report times
-    S-->>B: JSON snapshot and recent changes
+    S-->>B: Return agent metrics and events
 ```
 
-- **agent.py** opens a persistent socket, uses sendall and waits for an acknowledgment. It retries connection failures after two seconds.
-- **server.py** uses a thread per TCP connection. A lock protects shared state while agents update it and HTTP requests read it. Network reads happen outside the lock.
-- **dashboard.html** polls once per second and draws CPU history using SVG. No frontend build step is needed.
-- **test_netpulse.py** checks validation, timeout, recovery, history, stream framing and concurrent clients. Run `python3 -m unittest -v`.
-
-### Wire protocol
-
-Each report is UTF-8 JSON followed by a newline, at most 1,024 bytes including the newline. A sample payload is shown below.
+TCP delivers a byte stream. A single read can contain part of a report or several reports together. NetPulse uses a newline to mark the end of each UTF-8 JSON message. The limit is 1,024 bytes including the newline.
 
 ```json
-{"name":"alpha","cpu":37.5,"ram":62,"real":false}
+{"name":"alpha","cpu":37.5,"ram":62,"real":false,"rtt_ms":0.355}
 ```
 
-Names accept 1–32 ASCII letters, digits, hyphens or underscores. CPU and RAM are percentages from 0 through 100. The optional real flag identifies host readings. Valid reports receive `OK\n`. Invalid reports receive `ERROR\n` and the connection closes.
+Valid reports receive `OK\n`. The server responds to malformed reports with `ERROR\n` and closes the connection. Every valid report doubles as a heartbeat.
 
-A report doubles as a heartbeat. On each report or dashboard query the collector compares a monotonic clock with the last valid report. Offline means the collector has no fresh data. The cause could be a stopped process or a connection problem. Warning means at least one metric reached 85%. Only status changes create events.
+| File | Role |
+| --- | --- |
+| [server.py](server.py) | Handles each TCP connection in a separate thread, protects shared state with a lock and serves the HTTP dashboard. |
+| [agent.py](agent.py) | Sends reports, measures acknowledgment time and retries connection failures after two seconds. |
+| [dashboard.html](dashboard.html) | Polls the [status endpoint](http://127.0.0.1:8080/api/status) about once per second and draws CPU charts. |
+| [test_netpulse.py](test_netpulse.py) | Tests message validation, framing, concurrency, timeouts, recovery, history, timing and CSV output. |
 
-### Scope
+Both services bind to `127.0.0.1`. This course project has no authentication or encryption. Keep it on the local machine.
 
-This classroom version binds both ports to 127.0.0.1. It has no authentication or encryption. Keep it local. State lives in memory with 30 CPU samples per agent and 40 events overall. The dashboard shows eight recent events. Restarting the server clears history.
+## Run the tests
 
-See [DEMO.md](DEMO.md) for presentation notes and GitHub setup.
+```sh
+python3 -m unittest -v
+```
 
-## How to read the dashboard
-
-**TCP round trip** measures the time from sending a report to receiving the server's OK. The agent uses a high-resolution clock and sends that duration in the next report as `rtt_ms`. A dash means the first measurement is pending or the agent is offline. Even in demo mode, this timing is real. It includes server processing and operating system scheduling, so it differs from an ICMP ping. Expect small values because all connections stay on your laptop.
-
-**Export CSV** downloads up to 40 recent status changes with the local date, time, agent name and status, newest first. Download before stopping the server to keep the history. To estimate how long an agent was marked offline, subtract its Offline timestamp from the following Online timestamp. The six seconds before detection are excluded.
+The tests start their own temporary TCP servers. No running demo or third-party packages are required.
